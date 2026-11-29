@@ -42,7 +42,8 @@
     var hover = null;           // {b,g}
     var drag = null, suppress = false, raf = 0, rafT = 0, focusH = '';
     var suspended = false, dirty = false, ro = null;      // suspend: מפסיקים ציור ואנימציות בלשונית מוסתרת (הנתונים והמצב נשמרים)
-    var stats = { draws: 0, curves: 0, pops: 0 };
+    var stats = { draws: 0, curves: 0, pops: 0, statics: 0, dyns: 0 };
+    var dVer = 0, lmVer = 0, sKey = '';     // גרסאות נתונים/ציוני דרך + מפתח השכבה הקבועה (ראו draw)
     var G = {};                 // גיאומטריה אחרונה
     var anim = 0, animTok = 0;
 
@@ -116,7 +117,13 @@
       btn.zout.disabled = btn.reset.disabled = (d0 <= FULL0 && d1 >= FULL1);
       btn.focus.disabled = !sel;
       btn.zin.disabled = (d1 - d0) <= 42;
-      if (!hist) { svg.innerHTML = ''; return; }
+      if (!hist) { svg.innerHTML = ''; sKey = ''; return; }
+
+      /* שכבה קבועה (עקומות, רקע, ציר, ציוני דרך) נבנית רק כשהנתונים/הזום/הגיאומטריה השתנו; בחירה, הרב הפתוח, hover וידיות
+         הם שכבות דינמיות קטנות שמתעדכנות לבדן — ללא החלפת עץ ה-SVG הקבוע וללא חישוב עקומה מחדש */
+      var key = [dVer, lmVer, d0.toFixed(2), d1.toFixed(2), W, H, G.fs, G.u, G.lanes, G.laneH, G.plotH, G.stripH, G.L, G.iw].join('|');
+      if (key === sKey && svg.querySelector('.rb-d1')) { drawDyn(); return; }
+      sKey = key; stats.statics++;
 
       var span = d1 - d0, r = Math.max(2, Math.round(span / 110));
       var filtered = histAll && hist !== histAll;
@@ -142,7 +149,7 @@
         var a = Math.max(e.lo, d0), b = Math.min(e.hi, d1);
         if (b <= a) return;
         var xa = X(b), xb = X(a);
-        s += '<rect class="rb-band' + (o.getPer && o.getPer() === e.id ? ' on' : '') + '" style="--e:var(' + e.css + ')" x="' + xa.toFixed(1) + '" y="' + pt + '" width="' + (xb - xa).toFixed(1) + '" height="' + ph + '"/>';
+        s += '<rect class="rb-band' + (o.getPer && o.getPer() === e.id ? ' on' : '') + '" data-e="' + e.id + '" style="--e:var(' + e.css + ')" x="' + xa.toFixed(1) + '" y="' + pt + '" width="' + (xb - xa).toFixed(1) + '" height="' + ph + '"/>';
       });
       var step = pickStep(span, iw, 46 * G.u), t0 = Math.ceil(d0 / step) * step, ticks = [];
       for (var t = t0; t <= d1; t += step) ticks.push(t);
@@ -189,17 +196,7 @@
           '<text class="rb-ax" x="' + x.toFixed(1) + '" y="' + G.axY + '" text-anchor="middle">' + t + '</text>';
       });
 
-      /* בחירה: האפלת מה שבחוץ, ידיות וקריאה */
-      if (sel) {
-        var sx0 = clamp(X(Math.min(sel.hi, d1 + 1)), L, L + iw), sx1 = clamp(X(Math.max(sel.lo, d0 - 1)), L, L + iw);
-        var dimH = G.stripY + sh - pt;
-        if (sx1 - sx0 < 1) sx1 = sx0 + 1;
-        s += '<rect class="rb-dim" x="' + L + '" y="' + pt + '" width="' + Math.max(0, sx0 - L).toFixed(1) + '" height="' + dimH + '"/>' +
-             '<rect class="rb-dim" x="' + sx1.toFixed(1) + '" y="' + pt + '" width="' + Math.max(0, L + iw - sx1).toFixed(1) + '" height="' + dimH + '"/>' +
-             '<rect class="rb-selbody" x="' + sx0.toFixed(1) + '" y="' + pt + '" width="' + (sx1 - sx0).toFixed(1) + '" height="' + ph + '"/>' +
-             '<line class="rb-seltop" x1="' + sx0.toFixed(1) + '" x2="' + sx1.toFixed(1) + '" y1="' + pt + '" y2="' + pt + '"/>';
-        s += handle('lo', sx1, sel.lo) + handle('hi', sx0, sel.hi - 1);
-      }
+      var s1 = s; s = '';
 
       /* ציוני דרך */
       var placed = [[], []], lm = '';
@@ -223,6 +220,27 @@
       });
       s += lm;
 
+      var dyn = dynHtml();
+      svg.innerHTML = '<g class="rb-s1">' + s1 + '</g><g class="rb-d1">' + dyn[0] + '</g><g class="rb-s2">' + s + '</g><g class="rb-d2">' + dyn[1] + '</g>';
+      syncFlags();
+      if (focusH) { var fe = svg.querySelector('[data-h="' + focusH + '"]'); if (fe) fe.focus({ preventScroll: true }); }
+    }
+    /* השכבות הדינמיות: [בחירה+ידיות, הרב הפתוח+קו hover] */
+    function dynHtml() {
+      var s = '', t2 = '', W = G.W, L = G.L, iw = G.iw, pt = G.plotTop, base = G.base, ph = G.plotH, sh = G.stripH;
+      /* בחירה: האפלת מה שבחוץ, ידיות וקריאה */
+      if (sel) {
+        var sx0 = clamp(X(Math.min(sel.hi, d1 + 1)), L, L + iw), sx1 = clamp(X(Math.max(sel.lo, d0 - 1)), L, L + iw);
+        var dimH = G.stripY + sh - pt;
+        if (sx1 - sx0 < 1) sx1 = sx0 + 1;
+        s += '<rect class="rb-dim" x="' + L + '" y="' + pt + '" width="' + Math.max(0, sx0 - L).toFixed(1) + '" height="' + dimH + '"/>' +
+             '<rect class="rb-dim" x="' + sx1.toFixed(1) + '" y="' + pt + '" width="' + Math.max(0, L + iw - sx1).toFixed(1) + '" height="' + dimH + '"/>' +
+             '<rect class="rb-selbody" x="' + sx0.toFixed(1) + '" y="' + pt + '" width="' + (sx1 - sx0).toFixed(1) + '" height="' + ph + '"/>' +
+             '<line class="rb-seltop" x1="' + sx0.toFixed(1) + '" x2="' + sx1.toFixed(1) + '" y1="' + pt + '" y2="' + pt + '"/>';
+        s += handle('lo', sx1, sel.lo) + handle('hi', sx0, sel.hi - 1);
+      }
+
+      t2 = s; s = '';
       /* הרב הפתוח בכרטיס */
       if (cur >= d0 && cur <= d1) {
         var cx = X(cur);
@@ -233,7 +251,28 @@
         var hx = X(hover.b + hover.g / 2);
         s += '<line class="rb-hline" x1="' + hx.toFixed(1) + '" x2="' + hx.toFixed(1) + '" y1="' + pt + '" y2="' + base + '"/>';
       }
-      svg.innerHTML = s;
+      return [t2, s];
+    }
+    /* מצבי on/sel/hv על רכיבי השכבה הקבועה — מחליפים class בלבד */
+    function syncFlags() {
+      var per = o.getPer && o.getPer(), g = gran(), els, i, e, b;
+      els = svg.querySelectorAll('.rb-band');
+      for (i = 0; i < els.length; i++) els[i].classList.toggle('on', els[i].getAttribute('data-e') === per);
+      els = svg.querySelectorAll('.rb-era');
+      for (i = 0; i < els.length; i++) els[i].classList.toggle('on', els[i].getAttribute('data-p') === per);
+      els = svg.querySelectorAll('.rb-bar');
+      for (i = 0; i < els.length; i++) {
+        e = els[i]; b = +e.getAttribute('data-b');
+        e.classList.toggle('sel', !!(sel && b < sel.hi && b + g > sel.lo));
+        e.classList.toggle('hv', !!(hover && hover.b === b));
+      }
+    }
+    function drawDyn() {
+      stats.dyns++;
+      var dyn = dynHtml();
+      svg.querySelector('.rb-d1').innerHTML = dyn[0];
+      svg.querySelector('.rb-d2').innerHTML = dyn[1];
+      syncFlags();
       if (focusH) { var fe = svg.querySelector('[data-h="' + focusH + '"]'); if (fe) fe.focus({ preventScroll: true }); }
     }
     function handle(which, x, yr) {
@@ -287,7 +326,7 @@
       var ln = document.createElementNS(NS, 'line'), hx = X(b + g / 2).toFixed(1);
       ln.setAttribute('class', 'rb-hline');
       ln.setAttribute('x1', hx); ln.setAttribute('x2', hx); ln.setAttribute('y1', G.plotTop); ln.setAttribute('y2', G.base);
-      svg.appendChild(ln);
+      (svg.querySelector('.rb-d2') || svg).appendChild(ln);
     }
     function binPop(b, g) {
       var lo = Math.max(b, 0), hi = b + g - 1;
@@ -466,8 +505,8 @@
     var api = {
       slot: host.querySelector('.rb-tlc-slot'),
       FULL0: FULL0, FULL1: FULL1,
-      setData: function (h, hAll) { hist = h; histAll = hAll || h; popKey = ''; redraw(); },
-      setLandmarks: function (a) { landmarks = a; redraw(); },
+      setData: function (h, hAll) { hist = h; histAll = hAll || h; popKey = ''; dVer++; redraw(); },
+      setLandmarks: function (a) { landmarks = a; lmVer++; redraw(); },
       setSel: function (lo, hi) { sel = (lo == null) ? null : { lo: lo, hi: Math.min(hi, FULL1 + 1) }; redraw(); },
       clearSel: function () { sel = null; redraw(); },
       setCurrent: function (y) { cur = y || 0; redraw(); },
@@ -489,7 +528,7 @@
         watchSize();
         redraw();
       },
-      dispose: function () { api.suspend(); svg.replaceChildren(); },
+      dispose: function () { api.suspend(); svg.replaceChildren(); sKey = ''; },
       getSel: function () { return sel; }
     };
     return api;
