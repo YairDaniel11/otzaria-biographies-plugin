@@ -47,13 +47,17 @@
     ['אדרת ן, שלמה - הרשב"א', 'הרשב״א', 4], ['ר\' אשר בן יחיאל (הרא"ש)', 'הרא״ש', 4], ['יעקב מטרויש - רבנו תם', 'ר״ת', 4],
     ['ר\' עובדיה יוסף ב"ר יעקב', 'הרב עובדיה', 4]
   ];
+  var LM_SET = {};
+  LANDMARKS.forEach(function (m) { LM_SET[m[0]] = 1; });
   var F0 = 750, F1 = 2030;        // תחום ציר הדורות המלא (שנים)
 
   var inited = false, ready = false;
+  var tabOn = false, wasSusp = true;        // suspend/resume: לשונית מוסתרת או מסמך מוסתר
   var R = [];               // רשומות מעובדות: {a:שורת-אינדקס, nn1, na1, ex, exs, k0, k1, sk, nb, key, e}
   var curQ = null;          // השאילתה המנותחת האחרונה (לחיווי "נמצא לפי")
   var idToX = new Map();    // id -> אינדקס ב-R
-  var nameToX = new Map();  // שם רשומה -> אינדקס ב-R (לציוני דרך)
+  var nameToX = new Map();  // שם רשומה -> אינדקס ב-R (רק לציוני הדרך הקטנים; לא לכל המאגר)
+  
   var bioN = [];            // טקסט ביוגרפיה מנורמל (לפי אינדקס ב-R), נבנה כשקובץ נטען
   var shardCache = {}, shardP = {};
   var nFiles = 0;
@@ -65,7 +69,8 @@
   var openTok = 0;
   var el = {};
   var view, searchT, tl = null, tlOff = false, tlMoveT = 0, exCache = { k: '', v: [] };
-  var lastRun = 0, runT = 0;
+  var lastRun = 0, runT = 0, resKey = '', dataVer = 0, exTop = null;
+  var stats = { computes: 0, scans: 0, sorts: 0 };     // מונים לבדיקות (window.__RB_TEST__)
 
   /* ----- עזרים ----- */
   function h(s) {
@@ -138,28 +143,64 @@
     return new Promise(function (ok, bad) {
       var s = document.createElement('script');
       s.src = src;
-      s.onload = function () { ok(); };
+      s.onload = function () { s.remove(); ok(); };
       s.onerror = function () { s.remove(); bad(new Error('load ' + src)); };
       document.head.appendChild(s);
     });
   }
 
-  /* ----- טעינת קבצי רשומות מלאות (עם מטמון) ----- */
+  /* ----- טעינת קבצי רשומות מלאות ----- */
+  /* שתי מערכות עם בעלות נפרדת:
+   *  1) מטמון פרטים (כרטיסים): עד DETAIL_MAX קבצים, פינוי LRU; הקובץ של הכרטיס הפתוח מוגן. פתיחת כרטיס לא מכינה טקסט חיפוש.
+   *  2) חיפוש בטקסט הביוגרפיה (S.bio): מחזיק את כל הקבצים + bioN רק כל עוד האפשרות מסומנת (טעינה מתחילה רק עם שאילתה לא ריקה); כיבוי משחרר הכול.
+   *  ההפניה ב-window.RB_SHARDS נמחקת מיד אחרי הטעינה (מקור אחד בלבד להפניה), ותגית ה-script מוסרת. */
+  var DETAIL_MAX = 3;
+  var shardUse = [];        // סדר שימוש (האחרון = החדש ביותר)
+  var bioDone = {}, bioVer = 0;   // אילו קבצים אונדקסו לחיפוש בביוגרפיה; bioVer עולה בכל שינוי (חלק ממפתח הבסיס)
   function indexBio(n, arr) {
     for (var i = 0; i < arr.length; i++) {
       var r = arr[i], x = idToX.get(r.i);
       if (x == null) continue;
       bioN[x] = nrmS((r.b || '') + ' ' + (r.bp || '') + ' ' + (r.dp || ''));
     }
+    bioDone[n] = true; bioVer++;
+  }
+  function bioCount() { return Object.keys(bioDone).length; }
+  function touchShard(n) {
+    var i = shardUse.indexOf(n);
+    if (i >= 0) shardUse.splice(i, 1);
+    shardUse.push(n);
+  }
+  function trimShards(protect) {
+    if (S.bio) return;                       // חיפוש בביוגרפיה הוא הבעלים של הנתונים בזמן שהוא פעיל
+    var keep = S.cur >= 0 && R[S.cur] ? R[S.cur].a[10] : -1;
+    while (shardUse.length > DETAIL_MAX) {
+      var k = -1;
+      for (var i = 0; i < shardUse.length; i++) if (shardUse[i] !== protect && shardUse[i] !== keep) { k = i; break; }
+      if (k < 0) break;
+      delete shardCache[shardUse[k]];
+      shardUse.splice(k, 1);
+    }
+  }
+  function releaseBio() {                   // כיבוי חיפוש בביוגרפיה: משחרר טקסט מנורמל ועודף קבצים
+    bioN = []; bioDone = {}; bioVer++;
+    trimShards(-1);
   }
   function loadShard(n) {
-    if (shardCache[n]) return Promise.resolve(shardCache[n]);
+    if (shardCache[n]) {
+      touchShard(n);
+      if (S.bio && !bioDone[n]) indexBio(n, shardCache[n]);
+      return Promise.resolve(shardCache[n]);
+    }
     if (shardP[n]) return shardP[n];
     shardP[n] = loadScript(BASE + 'rb-' + (window.RB_VER || '') + '-' + n + '.js').then(function () {
       var a = (window.RB_SHARDS || {})[n];
       if (!a) throw new Error('shard ' + n);
+      delete window.RB_SHARDS[n];
       shardCache[n] = a;
-      indexBio(n, a);
+      touchShard(n);
+      if (S.bio) indexBio(n, a);            // אינדוקס תוכן רק כשחיפוש בביוגרפיה פעיל
+      trimShards(n);
       delete shardP[n];
       return a;
     }).catch(function (e) { delete shardP[n]; throw e; });
@@ -184,8 +225,9 @@
     return new Promise(function (done) {
       var i = 0;
       (function chunk() {
-        var e = Math.min(i + 3000, A.length);
-        for (; i < e; i++) {
+        var t0 = Date.now();
+        for (; i < A.length; i++) {
+          if ((i & 127) === 127 && Date.now() - t0 > 12) break;     // תקציב זמן למשימה (~12ms) במקום גודל מנה קבוע
           var a = A[i], b = a[3], d = a[4];
           var key = b > 0 ? b : (d > 0 ? Math.max(1, d - 60) : 0);
           var nn = nrmS(a[1]), na = nrmS(a[2]), al = a[11] ? nrmS(a[11]) : '';   // a[11] = שמות חלופיים (אופציונלי)
@@ -195,7 +237,7 @@
           R.push({ a: a, nn1: nn1, na1: na1, ex: ex, exs: ex ? ex.map(skel) : null, sn: skel(nn1), sa: skel(na1),
             k0: k0, k1: k1, sk: skel(k1), nb: nrmS(a[7]), key: key, e: eraNum(key) });
           idToX.set(a[0], i);
-          if (!nameToX.has(a[1])) nameToX.set(a[1], i);
+          if (LM_SET[a[1]] === 1 && !nameToX.has(a[1])) nameToX.set(a[1], i);
           if (key > 0 && key <= 2100) histAll[key]++; else if (!key) noYear++;
           if (a[10] + 1 > nFiles) nFiles = a[10] + 1;
         }
@@ -300,7 +342,7 @@
   }
   /* דרגת התאמה: 0 מדויק · 1 מדויק בכתיב · 2 תחילת חלק · 3 ביטוי · 4 מילים שלמות · 5 תת-מחרוזת בשם/כינוי · 6 כתיב · 7 ספרים · 8 ביוגרפיה · -1 אין */
   function tierOf(r, x, Q) {
-    var best = -1, i, q, t, s2;
+    var best = -1, i, q, t;
     for (i = 0; i < Q.subs.length; i++) {
       q = Q.subs[i];
       if (!q.main && r.k0.indexOf(q.t1[0]) < 0) continue;     // שם חלופי מוגדר: סינון מהיר
@@ -311,9 +353,16 @@
     }
     if (best >= 0) return best;
     q = Q.subs[0];
-    s2 = r.k0 + ' ' + r.nb;
-    if (hasAll(s2, q.t0)) return 7;
-    if (S.bio && bioN[x] && hasAll(s2 + ' ' + bioN[x], q.t0)) return 8;
+    /* טוקן בלי רווחים, לכן אינו יכול לחצות גבול שדות: בדיקה לכל טוקן מול כל שדה בלי חיבור מחרוזות */
+    var t0 = q.t0, bn = S.bio ? bioN[x] : '', ok7 = true, ok8 = !!bn, w;
+    for (i = 0; i < t0.length; i++) {
+      w = t0[i];
+      if (r.k0.indexOf(w) >= 0 || r.nb.indexOf(w) >= 0) continue;
+      ok7 = false;
+      if (!bn || bn.indexOf(w) < 0) { ok8 = false; break; }
+    }
+    if (ok7) return 7;
+    if (ok8) return 8;
     return -1;
   }
   /* חיווי "נמצא לפי": כשהרשומה נמצאה רק דרך שם חלופי (עמודה 11) מחזיר אותו, אחרת '' */
@@ -374,11 +423,15 @@
     if (S.mode === 'ys') { computeYs(); return; }
     if (!ready) return;
     lastRun = Date.now();
+    /* אותו מצב (חיפוש/מצב/מיון/תקופה/טווח/תאריך/גרסת נתוני ביוגרפיה) — אין סריקה, מיון או רינדור חוזרים */
+    var rk = S.q + '|' + S.mode + '|' + S.sort + '|' + S.per + '|' + S.lo + '|' + S.hi + '|' + S.label + '|' + S.yd + '|' + S.ym + '|' + (S.bio && S.q ? bioVer : 0) + '|' + dataVer;
+    if (rk === resKey) return;
+    resKey = rk; stats.computes++;
     var Q = parseQ(S.q), n = Q.t.length, yz = S.mode === 'yz', x, r, t;
     curQ = Q;
-    var bk = S.q + '|' + S.mode + '|' + S.yd + '|' + S.ym + '|' + (S.bio && S.q ? Object.keys(shardCache).length : 0);
+    var bk = S.q + '|' + S.mode + '|' + S.yd + '|' + S.ym + '|' + (S.bio && S.q ? bioVer : 0);
     if (bk !== baseKey) {          // בסיס (לפי חיפוש/מצב) + ההיסטוגרמה של הציר — מחושבים מחדש רק כשהשתנו
-      baseKey = bk;
+      baseKey = bk; exTop = null; stats.scans++;
       var ms = yz ? monthSet(S.ym) : null;
       base = []; baseT = [];
       hist = new Int32Array(2101);
@@ -412,35 +465,52 @@
         return (ta - tb) || (prom(R[base[q]]) - prom(R[base[p]])) || (p - q);
       } : function (p, q) { return (baseT[p] - baseT[q]); };
     }
-    pos.sort(cmp);
+    /* שאילתה ריקה במיון שם, מחוץ ליארצייט: סדר הבסיס (סדר האינדקס) כבר נכון וכל הדרגות 0 — מדלגים על המיון */
+    if (yz || n || S.sort !== 'name') { pos.sort(cmp); stats.sorts++; }
     res = pos.map(function (p) { return base[p]; });
     renderList();
     renderMeta();
   }
   /* בזמן גרירת מברשת: חישוב מוגבל בקצב כדי שהגרירה תישאר חלקה */
   function computeSoon() {
+    if (isSusp()) return;
     var wait = 70 - (Date.now() - lastRun);
     if (wait <= 0) { clearTimeout(runT); runT = 0; compute(); return; }
     if (!runT) runT = setTimeout(function () { runT = 0; compute(); }, wait);
   }
 
-  /* דוגמאות מוכרות לטווח שנים (ל-tooltip של הציר): מעדיפים רשומות עם כינוי וספרים */
+  /* דוגמאות מוכרות לטווח שנים (ל-tooltip של הציר): מעדיפים רשומות עם כינוי וספרים.
+     סיכום קטן לכל שנה (3 המועמדים הטובים ביותר) נבנה בסריקה אחת בעת שינוי בסיס התוצאות; ה-tooltip ממזג שנים בלבד.
+     סדר: ציון יורד, ואז אינדקס עולה — זהה לאלגוריתם המקורי (סריקה בסדר הבסיס, שוויון: הקודם מנצח). */
+  function scoreEx(r) { return (r.a[2] ? 2 : 0) + (r.a[7] ? 1 : 0) + (r.a[3] && r.a[4] ? .5 : 0); }
+  function buildExTop() {
+    var m = new Map(), p, r, sc, l;
+    for (p = 0; p < base.length; p++) {
+      r = R[base[p]];
+      if (r.key < 1 || r.key > 2100) continue;
+      sc = scoreEx(r);
+      if (sc < 2) continue;
+      l = m.get(r.key);
+      if (!l) { l = []; m.set(r.key, l); }
+      if (l.length < 3 || sc > l[l.length - 1][0]) {
+        l.push([sc, base[p]]);
+        l.sort(function (a, b) { return b[0] - a[0] || a[1] - b[1]; });
+        if (l.length > 3) l.pop();
+      }
+    }
+    return m;
+  }
   function examples(lo, hi) {
     var k = lo + '|' + hi + '|' + baseKey;
     if (exCache.k === k) return exCache.v;
-    var top = [];
-    for (var p = 0; p < base.length; p++) {
-      var r = R[base[p]];
-      if (r.key < lo || r.key >= hi) continue;
-      var sc = (r.a[2] ? 2 : 0) + (r.a[7] ? 1 : 0) + (r.a[3] && r.a[4] ? .5 : 0);
-      if (sc < 2) continue;
-      if (top.length < 3 || sc > top[top.length - 1][0]) {
-        top.push([sc, base[p]]);
-        top.sort(function (a, b) { return b[0] - a[0] || a[1] - b[1]; });
-        if (top.length > 3) top.pop();
-      }
+    if (!exTop) exTop = buildExTop();
+    var cand = [];
+    for (var y = Math.max(lo, 1); y < hi && y <= 2100; y++) {
+      var l = exTop.get(y);
+      if (l) for (var j = 0; j < l.length; j++) cand.push(l[j]);
     }
-    var v = top.map(function (t) { var a = R[t[1]].a; return a[2] ? a[2].split(',')[0] : a[1]; });
+    cand.sort(function (a, b) { return b[0] - a[0] || a[1] - b[1]; });
+    var v = cand.slice(0, 3).map(function (t) { var a = R[t[1]].a; return a[2] ? a[2].split(',')[0] : a[1]; });
     exCache = { k: k, v: v };
     return v;
   }
@@ -635,12 +705,25 @@
   function srcTitle(t) {
     return cleanTitle(String(t).replace(/\s+\d[\d\s,\-–]*$/, '').replace(/\s+ח["״']?[א-ת]{1,2}(\s.*)?$/, ''));
   }
+  /* תור משותף לקריאות אוטומטיות (העשרת מקורות): עד AUTO_PAR במקביל; משימות של כרטיס שכבר הוחלף נזרקות לפני שיגור.
+     פעולת משתמש (פתיחת ספר) עוקפת את התור ולכן אינה ממתינה מאחורי העשרה. בקשות זהות מתאחדות דרך candCache. */
+  var AUTO_PAR = 3, autoQ = [], autoRun = 0;
+  function autoPump() {
+    while (autoRun < AUTO_PAR && autoQ.length) {
+      var job = autoQ.shift();
+      if (job.tok !== srcTok) continue;            // כרטיס ישן — לא שולחים
+      autoRun++;
+      job.fn().then(job.done, function () {}).then(function () { autoRun--; autoPump(); });
+    }
+  }
+  function autoEnqueue(tok, fn, done) { autoQ.push({ tok: tok, fn: fn, done: done }); autoPump(); }
   function markSources(list) {
     var tok = ++srcTok, O = window.Otzaria;
+    autoQ = autoQ.filter(function (j) { return j.tok === tok; });
     if (!O || !O.call) return;
     list.slice(0, 12).forEach(function (t, i) {
       var st = srcTitle(t);
-      searchCands(st).then(function (c) {
+      autoEnqueue(tok, function () { return searchCands(st); }, function (c) {
         if (tok !== srcTok || !c.length) return;
         var n = el.dc.querySelector('.rb-srcitem[data-i="' + i + '"]');
         if (n) { n.classList.add('ok'); n.title = 'חפש באוצריא'; n.dataset.t = st; }
@@ -663,22 +746,29 @@
     return { bookId: b.bookId };
   }
   function bookKey(b) { return b.bookUid || (b.id != null ? 'id:' + b.id : 'b:' + b.bookId); }
-  var candCache = {};
+  var CAND_MAX = 150;
+  var candCache = new Map();       // כותר -> promise של מועמדים (מוגבל, פינוי הישן ביותר; כישלון זמני אינו נשמר)
+  function candPut(q, p, bad) {
+    candCache.set(q, p);
+    if (candCache.size > CAND_MAX) candCache.delete(candCache.keys().next().value);
+  }
   /* אוסף עד MAXC מועמדים ייחודיים לפי כמה נוסחי כותר (בלי נתיב קטגוריה), ממוינים לפי איכות ההתאמה */
   function searchCands(title) {
     var O = window.Otzaria, q = cleanTitle(title);
     if (!O || !O.call || !q) return Promise.resolve([]);
-    if (candCache[q]) return candCache[q];
+    if (candCache.has(q)) { var hit = candCache.get(q); candCache.delete(q); candCache.set(q, hit); return hit; }
     var forms = [q], q2 = q.replace(/["'׳״]/g, '');
     if (q2 && q2 !== q) forms.push(q2);
-    candCache[q] = (async function () {
+    var failed = false;
+    var pr = (async function () {
       var seen = {}, out = [], nq = nrmT(q);
       for (var c = 0; c < forms.length; c++) {
         var books = [];
         try {
           var r = await O.call('library.findBooks', { query: forms[c], limit: 12 });
           books = (r && r.success && Array.isArray(r.data)) ? r.data : [];
-        } catch (e) { /* שקט */ }
+          if (!(r && r.success)) failed = true;
+        } catch (e) { failed = true; }
         books.forEach(function (b) {
           if (!b || b.title == null) return;
           var k = bookKey(b);
@@ -696,7 +786,9 @@
       out.sort(function (a, b) { return b.s - a.s; });
       return out.slice(0, MAXC);
     })();
-    return candCache[q];
+    candPut(q, pr);
+    pr.then(function () { if (failed && candCache.get(q) === pr) candCache.delete(q); });   // שגיאה זמנית: ניתנת לניסיון חוזר
+    return pr;
   }
   /* משלים נתיב קטגוריה לכל מועמד (getBookMetadata, במקביל מוגבל) */
   async function addPaths(cands) {
@@ -949,6 +1041,7 @@
   }
   function computeYs() {
     if (ysState !== 'ok') { if (ysState !== 'load') ensureYs(); return; }
+    resKey = '';             // הרשימה הוחלפה בשורות ישיבות — חזרה לרבנים חייבת לרנדר מחדש
     var Q = parseQ(S.q);
     ysRes = [];
     for (var i = 0; i < YS.length; i++) if (!Q.t.length || hasAll(YSN[i], Q.t)) ysRes.push(i);
@@ -994,24 +1087,33 @@
   }
 
   /* ----- חיפוש בטקסט הביוגרפיה: טעינה הדרגתית של כל הקבצים ----- */
-  var bioRun = false;
-  function loadedCount() { return Object.keys(shardCache).length; }
+  var bioRun = false, bioGen = 0, bioCompT = 0;
+  function bioActive() { return S.bio && !!S.q && !isSusp(); }       // אין טעינת מאגר מלא בשאילתה ריקה
   function updProg() {
     if (!S.bio) { el.prog.textContent = ''; return; }
-    var n = loadedCount();
-    el.prog.textContent = n >= nFiles ? 'כל הביוגרפיות נטענו' : 'טוען ביוגרפיות… ' + n + '/' + nFiles;
+    var n = bioCount();
+    if (n >= nFiles && nFiles) el.prog.textContent = 'כל הביוגרפיות נטענו';
+    else if (!S.q) el.prog.textContent = '';
+    else el.prog.textContent = 'טוען ביוגרפיות… ' + n + '/' + nFiles + ' (תוצאות חלקיות עד לסיום)';
+  }
+  /* עדכוני תוצאות בזמן טעינה מרוכזים: לכל היותר אחד ב-400ms */
+  function bioCompute() {
+    if (bioCompT) return;
+    bioCompT = setTimeout(function () { bioCompT = 0; if (bioActive()) compute(); }, 400);
   }
   function loadBios() {
-    if (bioRun || !ready) return;
+    if (bioRun || !ready || !bioActive()) return;
     bioRun = true;
-    var next = 0, fresh = 0, fail = 0;
+    var gen = ++bioGen, next = 0, fail = 0;
+    function stale() { return gen !== bioGen || !bioActive(); }       // כיבוי/שאילתה ריקה/הרצה חדשה: לא משגרים עבודות נוספות
     function worker() {
-      if (next >= nFiles || !S.bio) return Promise.resolve();
-      var f = next++, had = !!shardCache[f];
+      while (next < nFiles && bioDone[next]) next++;
+      if (next >= nFiles || stale()) return Promise.resolve();
+      var f = next++;
       return loadShard(f).catch(function () { fail++; }).then(function () {
-        if (!had) fresh++;
+        if (gen !== bioGen) return;
         updProg();
-        if (fresh && fresh % 4 === 0 && S.q) compute();
+        bioCompute();
         return worker();
       });
     }
@@ -1019,7 +1121,11 @@
       bioRun = false;
       updProg();
       if (fail) el.prog.textContent += ' (' + fail + ' נכשלו)';
-      if (S.q) compute();
+      if (bioActive()) {
+        clearTimeout(bioCompT); bioCompT = 0;
+        compute();
+        if (!fail && bioCount() < nFiles) loadBios();       // שאילתה חזרה באמצע: ממשיכים מהנקודה שנעצרה
+      }
     });
   }
 
@@ -1221,9 +1327,14 @@
     el.sort.addEventListener('change', function () { S.sort = el.sort.value; compute(); });
     el.bio.addEventListener('change', function () {
       S.bio = el.bio.checked;
+      bioGen++;                                       // מבטל עבודה ישנה
+      if (!S.bio) { clearTimeout(bioCompT); bioCompT = 0; releaseBio(); }
+      else {                                          // קבצים שכבר במטמון הפרטים מאונדקסים עכשיו
+        Object.keys(shardCache).forEach(function (k) { if (!bioDone[k]) indexBio(+k, shardCache[k]); });
+      }
       updProg();
-      if (S.bio) loadBios();
       if (S.q) compute();
+      loadBios();
     });
     el.yd.addEventListener('change', function () { S.yd = +el.yd.value; compute(); });
     el.ym.addEventListener('change', function () { S.ym = +el.ym.value; compute(); });
@@ -1233,7 +1344,7 @@
     el.q.addEventListener('input', function () {
       el.clear.hidden = !el.q.value;
       clearTimeout(searchT);
-      searchT = setTimeout(function () { S.q = el.q.value; compute(); }, 140);
+      searchT = setTimeout(function () { S.q = el.q.value; compute(); updProg(); loadBios(); }, 140);
     });
     el.clear.addEventListener('click', function () {
       el.q.value = ''; el.clear.hidden = true; S.q = ''; compute(); el.q.focus();
@@ -1250,7 +1361,7 @@
       if (tl) tl.setLandmarks(buildLandmarks());
       if (S.mode === 'yz') setToday();
       S.q = el.q.value;
-      baseKey = '';
+      baseKey = ''; resKey = ''; dataVer++;
       if (S.mode !== 'yz' && tl) tl.setData(histAll, histAll);
       compute();
       var none = el.tlHost.querySelector('.rb-chip[data-p="none"] span');
@@ -1265,14 +1376,46 @@
     });
   }
 
+  /* ----- suspend / resume (נפרד מפירוק: המצב, המסננים, הבחירה והגלילה נשמרים) ----- */
+  function isSusp() { return !tabOn || (typeof document !== 'undefined' && document.hidden); }
+  function syncSusp() {
+    var s = isSusp();
+    if (s === wasSusp) return;
+    wasSusp = s;
+    if (!inited) return;
+    if (s) {
+      clearTimeout(searchT); searchT = 0; clearTimeout(runT); runT = 0; clearTimeout(bioCompT); bioCompT = 0;
+      autoQ = [];                       // בקשות העשרה שטרם נשלחו
+      if (tl) tl.suspend();
+    } else {
+      if (tl) tl.resume();
+      if (el.q && ready && S.q !== el.q.value && S.mode !== 'ys') { S.q = el.q.value; }
+      if (ready) { compute(); updProg(); loadBios(); }     // רענון אחד
+    }
+  }
+  window.addEventListener('bio:tab', function (e) { tabOn = !!(e.detail && e.detail.tab === 'rb'); syncSusp(); });
+  document.addEventListener('visibilitychange', syncSusp);
+
   window.rbCurrentName = function () {
     if (S.mode === 'ys') return (ysCur >= 0 && YS[ysCur]) ? String(YS[ysCur].name || '') : '';
     return (ready && S.cur >= 0 && R[S.cur]) ? R[S.cur].a[1] : '';
   };
 
+  /* חשיפה לבדיקות אוטומטיות (tests/): פעילה רק כש-window.__RB_TEST__ הוגדר מראש; אין השפעה בייצור */
+  if (window.__RB_TEST__) {
+    window.__RB_TEST__.api = {
+      S: S, prepare: prepare, parseQ: parseQ, tierOf: tierOf, examples: examples, loadShard: loadShard,
+      R: function () { return R; }, bioN: function () { return bioN; }, shardKeys: function () { return Object.keys(shardCache).map(Number); },
+      bioDone: function () { return bioCount(); }, releaseBio: releaseBio, stats: stats, DETAIL_MAX: DETAIL_MAX,
+      setBase: function (b) { base = b; baseT = b.map(function () { return 0; }); exTop = null; baseKey = 't' + Math.random(); exCache = { k: '', v: [] }; },
+      nameToX: nameToX, candCache: candCache, CAND_MAX: CAND_MAX, nrmS: nrmS
+    };
+  }
+
   window.initRabbis = function () {
     if (inited) return;
     inited = true;
+    tabOn = true; wasSusp = false;
     view = document.getElementById('rbView');
     if (!view) return;
     build();
