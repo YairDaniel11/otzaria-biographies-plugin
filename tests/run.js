@@ -123,6 +123,8 @@ const api = win.__RB_TEST__.api;
     assert(files.every(f => f.includes('-' + win.RB_VER + '-')));
   });
 
+  const x = require('child_process').spawnSync(process.execPath, [path.join(__dirname, 'extra.test.js')], { stdio: 'inherit' });
+  if (x.status) fails++;
   console.log(fails ? fails + ' failed' : 'all passed');
   process.exit(fails ? 1 : 0);
 })();
