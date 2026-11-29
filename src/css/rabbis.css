@@ -104,7 +104,10 @@
 
 /* שלד טעינה לפני שהנתונים מוכנים */
 .rb-tlc-skel{position:absolute; inset:0; display:flex; align-items:flex-end; padding:0 20px 34px; pointer-events:none; opacity:1; transition:opacity .25s}
-.rb-tlc.has-data .rb-tlc-skel{opacity:0}
+/* אחרי טעינה השלד מוסתר באמת (visibility) והאנימציה האינסופית נעצרת — לא רק opacity */
+.rb-tlc.has-data .rb-tlc-skel{opacity:0; visibility:hidden; transition:opacity .25s, visibility 0s .25s}
+.rb-tlc.has-data .rb-tlc-skel span{animation:none}
+@media (prefers-reduced-motion: reduce){.rb-tlc-skel span, .rb-skels i, .rb-spin{animation:none}}
 .rb-tlc-skel span{display:block; width:100%; height:45%; border-radius:40% 40% 0 0 / 70% 70% 0 0;
   background:linear-gradient(100deg, var(--c-sc) 30%, var(--c-sc-highest) 50%, var(--c-sc) 70%); background-size:300% 100%; animation:shimmer 1.4s linear infinite}
 

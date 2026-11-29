@@ -40,7 +40,9 @@
     var sel = null;             // {lo,hi} — hi לא כולל
     var cur = 0;                // שנת הרב הפתוח בכרטיס
     var hover = null;           // {b,g}
-    var drag = null, suppress = false, raf = 0, focusH = '';
+    var drag = null, suppress = false, raf = 0, rafT = 0, focusH = '';
+    var suspended = false, dirty = false, ro = null;      // suspend: מפסיקים ציור ואנימציות בלשונית מוסתרת (הנתונים והמצב נשמרים)
+    var stats = { draws: 0, curves: 0, pops: 0 };
     var G = {};                 // גיאומטריה אחרונה
     var anim = 0, animTok = 0;
 
@@ -90,11 +92,22 @@
     function gran() { var s = d1 - d0; return s > 700 ? 25 : (s > 260 ? 10 : 5); }
     function hebY(y) { return 'ה׳' + gm((y + 3760) % 1000); }
 
+    /* עקומות מוחלקות נשמרות לפי מערך הנתונים (זהות) ורדיוס: hover/בחירה/הרב הפתוח אינם מחשבים אותן מחדש */
+    var smC = { a: null, ra: 0, va: null, b: null, rb: 0, vb: null };
+    function smoothC(src, r) {
+      if (smC.a === src && smC.ra === r) return smC.va;
+      if (smC.b === src && smC.rb === r) return smC.vb;
+      var v = smooth(src, r); stats.curves++;
+      if (src === hist) { smC.a = src; smC.ra = r; smC.va = v; } else { smC.b = src; smC.rb = r; smC.vb = v; }
+      return v;
+    }
     function sumRange(arr, a, b) { var s = 0; a = Math.max(0, Math.floor(a)); b = Math.min(YMAX, Math.floor(b)); for (var i = a; i <= b; i++) s += arr[i]; return s; }
 
     /* ----- ציור ----- */
     function draw() {
-      raf = 0;
+      raf = 0; clearTimeout(rafT); rafT = 0;
+      if (suspended) { dirty = true; return; }
+      stats.draws++;
       metrics();
       if (G.W < 40) return;
       var s = '', i, W = G.W, H = G.H, L = G.L, iw = G.iw, pt = G.plotTop, base = G.base, ph = G.plotH;
@@ -107,7 +120,7 @@
 
       var span = d1 - d0, r = Math.max(2, Math.round(span / 110));
       var filtered = histAll && hist !== histAll;
-      var sm = smooth(hist, r), smA = filtered ? smooth(histAll, r) : sm;
+      var sm = smoothC(hist, r), smA = filtered ? smoothC(histAll, r) : sm;
       var vmax = 1e-6, vmaxA = 1e-6, y0 = Math.max(0, Math.floor(d0)), y1 = Math.min(YMAX, Math.ceil(d1));
       for (i = y0; i <= y1; i++) { if (sm[i] > vmax) vmax = sm[i]; if (smA[i] > vmaxA) vmaxA = smA[i]; }
       /* בחיפוש: העקומה המלאה מנורמלת לשיא של התוצאות (כדי שהצורה תהיה קריאה), והעקומה הכללית — לשיא שלה, כרקע */
@@ -241,9 +254,11 @@
     }
     /* rAF רגיל; גיבוי בטיימר למקרה שהדפדפן מקפיא rAF (חלון מוסתר / בדיקות headless) */
     function redraw() {
+      if (suspended) { dirty = true; return; }
       if (raf) return;
       raf = requestAnimationFrame(draw);
-      setTimeout(function () { if (raf) { cancelAnimationFrame(raf); draw(); } }, 80);
+      /* טיימר גיבוי הולך זוג עם ה-rAF: מבוטל כשהציור קורה, ולכן אינו נשאר ומשפיע על בקשה חדשה */
+      rafT = setTimeout(function () { rafT = 0; if (raf) { cancelAnimationFrame(raf); draw(); } }, 80);
     }
 
     /* ----- tooltip ----- */
@@ -254,7 +269,26 @@
       pop.style.left = clamp(x - w / 2, 4, Math.max(4, G.W - w - 4)) + 'px';
       pop.style.top = (-h - 4) + 'px';
     }
-    function hidePop() { pop.hidden = true; }
+    function hidePop() { pop.hidden = true; popKey = ''; }
+    var popKey = '', NS = 'http://www.w3.org/2000/svg';
+    function clearHover() {
+      if (!hover) return;
+      hover = null;
+      var e1 = svg.querySelector('.rb-bar.hv'), e2 = svg.querySelector('.rb-hline');
+      if (e1) e1.classList.remove('hv');
+      if (e2) e2.remove();
+    }
+    function setHover(b, g) {
+      clearHover();
+      hover = { b: b, g: g };
+      if (suspended) return;
+      var bar = svg.querySelector('.rb-bar[data-b="' + b + '"]');
+      if (bar) bar.classList.add('hv');
+      var ln = document.createElementNS(NS, 'line'), hx = X(b + g / 2).toFixed(1);
+      ln.setAttribute('class', 'rb-hline');
+      ln.setAttribute('x1', hx); ln.setAttribute('x2', hx); ln.setAttribute('y1', G.plotTop); ln.setAttribute('y2', G.base);
+      svg.appendChild(ln);
+    }
     function binPop(b, g) {
       var lo = Math.max(b, 0), hi = b + g - 1;
       var c = sumRange(hist, lo, hi), ca = histAll ? sumRange(histAll, lo, hi) : c;
@@ -289,7 +323,7 @@
         if (!drag.moved) {
           if (Math.abs(p.x - drag.x0) < 4) return;
           if (drag.kind === 'lm' || drag.kind === 'none') { drag = null; return; }
-          drag.moved = true; hidePop();
+          drag.moved = true; clearHover(); hidePop();
           try { svg.setPointerCapture(e.pointerId); } catch (er) {}
           host.classList.add('dragging');
         }
@@ -315,16 +349,18 @@
       /* hover */
       if (e.pointerType === 'touch') return;
       var tgt = e.target, lmEl = tgt.closest && tgt.closest('.rb-lm');
-      if (tgt.closest && tgt.closest('[data-h]')) { if (hover) { hover = null; redraw(); } hidePop(); return; }
+      if (tgt.closest && tgt.closest('[data-h]')) { clearHover(); hidePop(); return; }
       if (lmEl) {
-        var m = landmarks[+lmEl.dataset.i]; hover = null;
+        var m = landmarks[+lmEl.dataset.i]; clearHover();
         if (m) showPop('<div class="rb-pop-y">' + esc(m.full) + '</div><div class="rb-pop-e"><bdi dir="ltr">' + m.y + (m.d ? '–' + m.d : '') + '</bdi> · ' + hebY(m.y) + '</div>', X(m.y));
         return;
       }
-      if (p.y < G.plotTop - 2 || p.y > G.base || p.x < G.L - 4 || p.x > G.L + G.iw + 4) { if (hover) { hover = null; redraw(); } hidePop(); return; }
+      if (p.y < G.plotTop - 2 || p.y > G.base || p.x < G.L - 4 || p.x > G.L + G.iw + 4) { clearHover(); hidePop(); return; }
       var g = gran(), b = Math.floor(Y(p.x) / g) * g;
-      if (!hover || hover.b !== b) { hover = { b: b, g: g }; redraw(); }
-      showPop(binPop(b, g), X(b + g / 2));
+      /* hover: מעדכנים רק את העמודה/הקו (בלי להחליף את עץ ה-SVG), והתוכן/המדידה של ה-tooltip רק כשהקבוצה השתנתה */
+      if (!hover || hover.b !== b || hover.g !== g) setHover(b, g);
+      var pk = b + '|' + g;
+      if (popKey !== pk || pop.hidden) { showPop(binPop(b, g), X(b + g / 2)); popKey = pk; }
     }
     function onUp(e) {
       if (!drag || e.pointerId !== drag.id) return;
@@ -337,7 +373,7 @@
         redraw();
       }
     }
-    function onLeave() { if (!drag) { hover = null; hidePop(); redraw(); } }
+    function onLeave() { if (!drag) { clearHover(); hidePop(); } }
     function onClick(e) {
       if (suppress) return;
       var t = e.target, el;
@@ -392,9 +428,10 @@
       if (n1 - n0 < 40) { var m = (n0 + n1) / 2; n0 = m - 20; n1 = m + 20; }
       if (n0 < FULL0) { n1 += FULL0 - n0; n0 = FULL0; } if (n1 > FULL1) { n0 -= n1 - FULL1; n1 = FULL1; }
       cancelAnimationFrame(anim); animTok++;
+      if (suspended) { d0 = n0; d1 = n1; dirty = true; return; }
       var a0 = d0, a1 = d1, t0 = performance.now(), D = 220;
       var still = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
-      if (still || o.noAnim) { d0 = n0; d1 = n1; hover = null; draw(); return; }
+      if (still || o.noAnim) { d0 = n0; d1 = n1; hover = null; popKey = ''; draw(); return; }
       var tok = ++animTok;
       setTimeout(function () { if (tok === animTok && (d0 !== n0 || d1 !== n1)) { cancelAnimationFrame(anim); d0 = n0; d1 = n1; draw(); } }, D + 120);
       (function stepA(t) {
@@ -416,13 +453,20 @@
       else if (a === 'focus' && sel) { var pad = Math.max((sel.hi - sel.lo) * .35, 20); animTo(sel.lo - pad, sel.hi + pad); }
         });
 
-    if (window.ResizeObserver) new ResizeObserver(function () { redraw(); }).observe(wrap);
-    else window.addEventListener('resize', redraw);
+    function watchSize() {
+      if (window.ResizeObserver) { if (!ro) { ro = new ResizeObserver(function () { redraw(); }); ro.observe(wrap); } }
+      else window.addEventListener('resize', redraw);
+    }
+    function unwatchSize() {
+      if (ro) { ro.disconnect(); ro = null; }
+      window.removeEventListener('resize', redraw);
+    }
+    watchSize();
 
     var api = {
       slot: host.querySelector('.rb-tlc-slot'),
       FULL0: FULL0, FULL1: FULL1,
-      setData: function (h, hAll) { hist = h; histAll = hAll || h; redraw(); },
+      setData: function (h, hAll) { hist = h; histAll = hAll || h; popKey = ''; redraw(); },
       setLandmarks: function (a) { landmarks = a; redraw(); },
       setSel: function (lo, hi) { sel = (lo == null) ? null : { lo: lo, hi: Math.min(hi, FULL1 + 1) }; redraw(); },
       clearSel: function () { sel = null; redraw(); },
@@ -430,6 +474,22 @@
       zoomTo: function (a, b) { animTo(a, b); },
       refresh: redraw,
       draw: draw,
+      stats: stats,
+      /* השעיה: עוצרים rAF/טיימרים/אנימציית זום וניתוק observer; חזרה: חיבור מחדש וציור אחד */
+      suspend: function () {
+        if (suspended) return;
+        suspended = true;
+        cancelAnimationFrame(raf); raf = 0; clearTimeout(rafT); rafT = 0;
+        cancelAnimationFrame(anim); animTok++; hidePop();
+        unwatchSize();
+      },
+      resume: function () {
+        if (!suspended) return;
+        suspended = false;
+        watchSize();
+        redraw();
+      },
+      dispose: function () { api.suspend(); svg.replaceChildren(); },
       getSel: function () { return sel; }
     };
     return api;
