@@ -275,3 +275,7 @@
 .rb-tools .rb-chip small{display:none}
 @media(max-width:720px){.rb-tools .rb-chip small{display:inline}}
 .rb-stem{pointer-events:none}
+
+/* רשימה וירטואלית: מקטעים (מכילים שוליים, בלי אנימציית כניסה בכל רינדור חלון) */
+.rb-ck{display:flow-root}
+.rb-ck .rb-row{animation:none}

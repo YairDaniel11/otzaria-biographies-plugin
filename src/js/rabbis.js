@@ -9,7 +9,9 @@
   'use strict';
 
   var BASE = 'data/rabbis/';
-  var PAGE = 150;                 // שורות לכל מנת רינדור
+  var CH = 40;                    // שורות בכל מקטע (chunk) ברשימה הווירטואלית
+  var OVERSCAN = 800;             // פיקסלים מעל ומתחת לחלון התצוגה שמרונדרים מראש
+  var EST_ROW = 46;               // הערכת גובה שורה עד למדידה
   var TITLES = ['ר', 'רבי', 'הרב', 'רבנו', 'מהרר', 'מוהרר', 'הקדוש', 'הגאון', 'הצדיק'];   // תארים שמתעלמים מהם בחיפוש (רבינו מקופל ל-רבנו)
   var TANA_LINK = {   // שם רשומה -> שם ערך בלשונית תנאים ואמוראים (רק זהויות חד-משמעיות; שם פרטי בלבד לא נכלל)
     'חוני המעגל': 'חוני המעגל', 'התנא יונתן בן עוזיאל': 'יונתן בן עוזיאל', 'רבי אלעזר בן ערך': 'רבי אלעזר בן ערך',
@@ -63,13 +65,13 @@
   var nFiles = 0;
   function eraNum(k) { for (var i = 0; i < ERAS.length; i++) if (k >= ERAS[i].lo && k < ERAS[i].hi) return ERAS[i].e; return 0; }
   var S = { mode: 'list', sort: 'name', per: 'all', lo: 0, hi: 0, q: '', bio: false, yd: 1, ym: 0, cur: -1, label: '' };
-  var res = [], shown = 0, base = [], baseT = [], baseKey = '';
+  var res = [], base = [], baseT = [], baseKey = '';
   var hist = new Int32Array(2101), histAll = new Int32Array(2101), noYear = 0;   // בסיס נתוני הציר: ספירה לכל שנה (לא DOM לכל רשומה)
   var curBooks = [];
   var openTok = 0;
   var el = {};
   var view, searchT, tl = null, tlOff = false, tlMoveT = 0, exCache = { k: '', v: [] };
-  var lastRun = 0, runT = 0, resKey = '', dataVer = 0, exTop = null;
+  var virt = false, lastRun = 0, runT = 0, resKey = '', dataVer = 0, exTop = null;
   var stats = { computes: 0, scans: 0, sorts: 0 };     // מונים לבדיקות (window.__RB_TEST__)
 
   /* ----- עזרים ----- */
@@ -522,22 +524,95 @@
     if (b && d) return b + '–' + d;
     return b ? 'נולד ' + b : 'נפטר ' + d;
   }
-  function rowHtml(x, first) {
+  function rowHtml(x, first, i) {
     var a = R[x].a, ah = altHit(x);
-    return '<div class="row rb-row' + (x === S.cur ? ' active' : '') + '" data-x="' + x + '" role="button" tabindex="' + (first ? 0 : -1) + '">' +
+    return '<div class="row rb-row' + (x === S.cur ? ' active' : '') + '" data-x="' + x + '"' + (i != null ? ' data-i="' + i + '"' : '') + ' role="button" tabindex="' + (first ? 0 : -1) + '">' +
       '<span class="nm">' + h(a[1]) + (a[2] ? ' <small class="rb-k">' + h(a[2]) + '</small>' : '') +
       (ah ? '<small class="rb-k rb-alt" style="display:block;font-size:.72em">נמצא לפי: ' + h(ah) + '</small>' : '') + '</span>' +
       (yrs(a) ? '<span class="rb-yrs">' + h(yrs(a)) + '</span>' : '') + (R[x].e ? '<i class="rb-edot e' + R[x].e + '"></i>' : '') + '</div>';
   }
-  function more() {
-    var end = Math.min(shown + PAGE, res.length), s = '';
-    for (var i = shown; i < end; i++) s += rowHtml(res[i], i === 0);
-    el.list.insertAdjacentHTML('beforeend', s);
-    shown = end;
+  /* ----- רשימה וירטואלית (חלון) -----
+     הרשימה הלוגית (res) מחולקת למקטעים של CH שורות. רק המקטעים שחופפים לחלון התצוגה ± OVERSCAN מרונדרים;
+     מרווחים (spacer) מעל ומתחת מייצגים את הגובה הלוגי המלא, כך שפס הגלילה יציב וקפיצה רחוקה אינה יוצרת את השורות שבדרך.
+     גובה מקטע נמדד אחרי רינדור (תומך בשורות בגובה משתנה: כינוי, "נמצא לפי", גופן, רוחב) ועד אז מוערך לפי ממוצע.
+     עוגן הגלילה (המקטע שבראש התצוגה) נשמר בעת תיקון הערכות, למניעת קפיצות. */
+  var hs = [], mSum = 0, mRows = 0;           // גובה נמדד לכל מקטע + סכומים לממוצע
+  var rA = 0, rB = -1, winRaf = 0, focusI = 0, vw = 0, winStats = { renders: 0, maxRows: 0 };
+  function nChunks() { return Math.ceil(res.length / CH); }
+  function chRows(c) { return Math.min(CH, res.length - c * CH); }
+  function chH(c) { return hs[c] != null ? hs[c] : chRows(c) * (mRows ? mSum / mRows : EST_ROW); }
+  /* תכנון חלון: פונקציה טהורה. heightOf(c) = גובה מקטע. מחזירה טווח מקטעים [a,b], היסט המקטע הראשון, גובה כולל,
+     והמקטע שבראש התצוגה (ca) עם היסטו. */
+  function planWindow(n, heightOf, top, view, over) {
+    var off = 0, a = -1, b = -1, offA = 0, ca = 0, offCa = 0, c, h, lo = top - over, hi = top + view + over, offB1 = 0, caSet = false;
+    for (c = 0; c < n; c++) {
+      h = heightOf(c);
+      if (!caSet && off + h > top) { ca = c; offCa = off; caSet = true; }
+      if (a < 0 && off + h > lo) { a = c; offA = off; }
+      if (off < hi) { b = c; offB1 = off + h; }
+      off += h;
+    }
+    if (a < 0 && n) { a = n - 1; offA = off - heightOf(n - 1); }          // גלילה מעבר לסוף: המקטע האחרון
+    if (!caSet && n) { ca = n - 1; offCa = off - heightOf(n - 1); }
+    if (b < a) { b = a; offB1 = offA + (n ? heightOf(a) : 0); }
+    return { a: a, b: b, offA: offA, total: off, tail: Math.max(0, off - offB1), ca: ca, offCa: offCa };
   }
+  function chunkHtml(c) {
+    var s = '<div class="rb-ck" data-c="' + c + '">', e = Math.min(res.length, (c + 1) * CH);
+    for (var i = c * CH; i < e; i++) s += rowHtml(res[i], i === focusI, i);
+    return s + '</div>';
+  }
+  function winRender(force) {
+    winRaf = 0;
+    if (!virt || !res.length || !el.scroll) return;
+    var top = el.scroll.scrollTop, view = el.scroll.clientHeight || 600;
+    var pl = planWindow(nChunks(), chH, top, view, OVERSCAN);
+    if (!force && pl.a === rA && pl.b === rB) return;
+    var ae = document.activeElement, fx = (ae && ae.classList && ae.classList.contains('rb-row') && el.list.contains(ae)) ? ae.getAttribute('data-i') : null;
+    var s = '<div class="rb-sp" style="height:' + pl.offA + 'px"></div>';
+    for (var c = pl.a; c <= pl.b; c++) s += chunkHtml(c);
+    s += '<div class="rb-sp" style="height:' + pl.tail + 'px"></div>';
+    el.list.innerHTML = s;
+    rA = pl.a; rB = pl.b; winStats.renders++;
+    winStats.maxRows = Math.max(winStats.maxRows, el.list.querySelectorAll('.rb-row').length);
+    /* מדידה ותיקון הערכות; העוגן נשמר */
+    if (!el.list.querySelector('.rb-row[tabindex="0"]')) { var f1 = el.list.querySelector('.rb-row'); if (f1) f1.tabIndex = 0; }     // תמיד שורה אחת נגישה ב-Tab
+    var delta = top - pl.offCa, cks = el.list.children;
+    if (!el.scroll.clientHeight) return;                // אין פריסה (מוסתר): לא מודדים כדי לא לשמור גבהים אפסיים
+    for (var k = 1; k < cks.length - 1; k++) {
+      var cc = +cks[k].getAttribute('data-c'), hh = cks[k].offsetHeight;
+      if (hs[cc] == null) { mRows += chRows(cc); mSum += hh; } else mSum += hh - hs[cc];
+      hs[cc] = hh;
+    }
+    var p2 = planWindow(nChunks(), chH, top, view, OVERSCAN);
+    cks[0].style.height = planOff(pl.a) + 'px';
+    cks[cks.length - 1].style.height = Math.max(0, p2.total - planOff(pl.b + 1)) + 'px';
+    var want = planOff(pl.ca) + delta;
+    if (Math.abs(want - top) > 1) el.scroll.scrollTop = want;
+    if (fx != null) {
+      var fe = el.list.querySelector('.rb-row[data-i="' + fx + '"]');
+      if (fe) fe.focus({ preventScroll: true });
+    }
+  }
+  function planOff(c) { var o = 0; for (var i = 0; i < c; i++) o += chH(i); return o; }
+  function winSchedule() { if (virt && !winRaf) winRaf = requestAnimationFrame(function () { winRender(false); }); }
+  /* גלילה לשורה לוגית i (גם אם אינה מרונדרת): קפיצה ישירה, ללא יצירת השורות שבדרך */
+  function revealIdx(i) {
+    var c = Math.floor(i / CH);
+    if (c < rA || c > rB) { el.scroll.scrollTop = planOff(c); winRender(true); }
+  }
+  function focusIdx(i) {
+    i = Math.max(0, Math.min(res.length - 1, i));
+    focusI = i;
+    revealIdx(i);
+    var prev = el.list.querySelector('.rb-row[tabindex="0"]'); if (prev) prev.tabIndex = -1;
+    var n = el.list.querySelector('.rb-row[data-i="' + i + '"]');
+    if (n) { n.tabIndex = 0; n.focus(); }
+  }
+  function winReset() { hs = []; rA = 0; rB = -1; focusI = 0; }
   function renderList() {
     el.list.innerHTML = '';
-    shown = 0;
+    virt = true; winReset();
     el.scroll.scrollTop = 0;
     if (!res.length) {
       var tip = (S.q && !S.bio) ? '<div class="rb-tip">אפשר לסמן “חפש גם בטקסט הביוגרפיה”.</div>' : '';
@@ -545,7 +620,7 @@
       setStatus('<div>לא נמצאו תוצאות</div>' + tip + act, true, 'empty');
     } else {
       setStatus('');
-      more();
+      winRender(true);
     }
   }
   function perEra() { return PERS.filter(function (p) { return p.id === S.per && p.lo != null; })[0]; }
@@ -1047,7 +1122,7 @@
     for (var i = 0; i < YS.length; i++) if (!Q.t.length || hasAll(YSN[i], Q.t)) ysRes.push(i);
     el.list.innerHTML = '';
     el.scroll.scrollTop = 0;
-    shown = 1e9;                                     // כל הרשימה מרונדרת בבת אחת (כ-26 שורות)
+    virt = false;                                    // רשימת הישיבות קצרה (כ-26 שורות): מרונדרת בבת אחת, בלי חלון
     var n = ysRes.length;
     el.count.textContent = n.toLocaleString('he') + ' ישיבות';
     el.read.hidden = true; el.note.hidden = true; el.tlTitleHint.hidden = true;
@@ -1316,9 +1391,11 @@
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (row.classList.contains('rb-yrow')) openYs(+row.dataset.y); else openCard(+row.dataset.x); return; }
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
           e.preventDefault();
-          var n = e.key === 'ArrowDown' ? row.nextElementSibling : row.previousElementSibling;
-          if (n && n.classList.contains('rb-row')) { row.tabIndex = -1; n.tabIndex = 0; n.focus(); }
-          else if (e.key === 'ArrowDown' && shown < res.length) more();
+          if (virt && row.hasAttribute('data-i')) focusIdx(+row.getAttribute('data-i') + (e.key === 'ArrowDown' ? 1 : -1));     // ניווט לפי אינדקס לוגי (גם מחוץ לחלון)
+          else {
+            var n = e.key === 'ArrowDown' ? row.nextElementSibling : row.previousElementSibling;
+            if (n && n.classList.contains('rb-row')) { row.tabIndex = -1; n.tabIndex = 0; n.focus(); }
+          }
         }
         return;
       }
@@ -1338,9 +1415,16 @@
     });
     el.yd.addEventListener('change', function () { S.yd = +el.yd.value; compute(); });
     el.ym.addEventListener('change', function () { S.ym = +el.ym.value; compute(); });
-    el.scroll.addEventListener('scroll', function () {
-      if (shown < res.length && el.scroll.scrollTop + el.scroll.clientHeight > el.scroll.scrollHeight - 500) more();
-    }, { passive: true });
+    el.scroll.addEventListener('scroll', winSchedule, { passive: true });
+    /* שינוי רוחב/גופן משנה את גובה השורות: מנקים מדידות ומרנדרים את החלון מחדש */
+    if (window.ResizeObserver) {
+      new ResizeObserver(function () {
+        var w = el.scroll.clientWidth;
+        if (!w) { vw = 0; return; }                    // מוסתר (אין פריסה) — לא מודדים
+        if (virt && w !== vw) { hs = []; rA = 0; rB = -1; winSchedule(); }
+        vw = w;
+      }).observe(el.scroll);
+    }
     el.q.addEventListener('input', function () {
       el.clear.hidden = !el.q.value;
       clearTimeout(searchT);
@@ -1405,7 +1489,7 @@
   if (window.__RB_TEST__) {
     window.__RB_TEST__.api = {
       S: S, prepare: prepare, parseQ: parseQ, tierOf: tierOf, examples: examples, loadShard: loadShard,
-      R: function () { return R; }, bioN: function () { return bioN; }, shardKeys: function () { return Object.keys(shardCache).map(Number); },
+      planWindow: planWindow, CH: CH, R: function () { return R; }, bioN: function () { return bioN; }, shardKeys: function () { return Object.keys(shardCache).map(Number); },
       bioDone: function () { return bioCount(); }, releaseBio: releaseBio, stats: stats, DETAIL_MAX: DETAIL_MAX,
       setBase: function (b) { base = b; baseT = b.map(function () { return 0; }); exTop = null; baseKey = 't' + Math.random(); exCache = { k: '', v: [] }; },
       nameToX: nameToX, candCache: candCache, CAND_MAX: CAND_MAX, nrmS: nrmS
