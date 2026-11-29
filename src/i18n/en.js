@@ -138,6 +138,7 @@ window.TRANSLATIONS["en"] = {
   "לא נמצאו תוצאות": "No results found",
   "טוען…": "Loading…",
   "נסה שוב": "Try again",
+  "שגיאה בטעינת הנתונים.": "Error loading the data.",
   "שגיאה בטעינת נתוני הרבנים.": "Error loading rabbis data.",
   "טוען את מאגר הרבנים… (כ-5MB, רק בפעם הראשונה)": "Loading the rabbis database… (~5MB, first time only)",
   "כל הביוגרפיות נטענו": "All biographies loaded",

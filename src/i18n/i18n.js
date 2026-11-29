@@ -46,8 +46,10 @@
     return str.match(/^\s*/)[0] + v + str.match(/\s*$/)[0];
   }
 
+  /* דילוג: התג עצמו או אחד מאבותיו (SKIP_TAGS / data-i18n-skip). מקבל צומת טקסט או אלמנט. */
   function skipNode(node) {
-    for (var el = node.parentElement; el; el = el.parentElement) {
+    var el = node.nodeType === 1 ? node : node.parentElement;
+    for (; el; el = el.parentElement) {
       if (SKIP_TAGS[el.tagName]) return true;
       if (el.hasAttribute && el.hasAttribute('data-i18n-skip')) return true;
     }
@@ -69,99 +71,165 @@
     return null;
   }
 
-  /* ── מצב אוטומטי: החלפת צמתי טקסט ── */
+  /* מקורות בעברית: צומת/אטריביוט שתורגם נרשם עם המקור והתוצאה, כדי שמעבר שפה (גם חזרה לעברית) ישחזר את המקור.
+     אם האפליקציה שינתה את הערך מאז — הוא כבר אינו שווה ל-out, ונחשב מקור חדש. */
+  var srcT = new WeakMap(), srcA = new WeakMap(), touched = false, gen = 0;
+
+  function walkTexts(root, fn) {
+    if (root.nodeType === 3) { fn(root); return; }
+    if (root.nodeType !== 1 || skipNode(root)) return;       // data-i18n-skip מדלג על תת-עץ שלם, לפני הסריקה
+    var walker = document.createTreeWalker(root, 1 | 4, {
+      acceptNode: function (n) {
+        if (n.nodeType === 1) return (SKIP_TAGS[n.tagName] || (n.hasAttribute && n.hasAttribute('data-i18n-skip'))) ? 2 : 3;   // REJECT / SKIP (יורדים לילדים)
+        return 1;
+      }
+    }, false);
+    var n, list = [];
+    while ((n = walker.nextNode())) list.push(n);
+    list.forEach(fn);
+  }
+  function xText(n) {
+    var raw = n.nodeValue;
+    if (!raw || !raw.trim()) return;
+    var rec = srcT.get(n), src = (rec && rec.out === raw) ? rec.src : raw;
+    var tr = lookup(src.trim());
+    if (typeof tr !== 'string') return;
+    var out = src.match(/^\s*/)[0] + tr + src.match(/\s*$/)[0];
+    if (out !== raw) n.nodeValue = out;
+    srcT.set(n, { src: src, out: out });
+    touched = true;
+  }
   function translateTextNodes(root) {
-    if (!dict) return;
-    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
-    var n, batch = [];
-    while ((n = walker.nextNode())) {
-      var raw = n.nodeValue;
-      if (!raw || !raw.trim()) continue;
-      if (lookup(raw.trim()) === null) continue;
-      if (skipNode(n)) continue;
-      batch.push(n);
-    }
-    batch.forEach(function (node) {
-      var raw = node.nodeValue;
-      node.nodeValue = raw.match(/^\s*/)[0] + lookup(raw.trim()) + raw.match(/\s*$/)[0];
-    });
+    if (!dict || !root) return;
+    walkTexts(root, xText);
   }
 
   /* ── מצב אוטומטי: אטריביוטים גלויים ── */
   var ATTRS = ['placeholder', 'title', 'aria-label', 'alt'];
-  function translateAttrs(root) {
-    if (!dict) return;
+  function attrOne(el) {
+    if (!dict || skipNode(el)) return;
+    var rec = srcA.get(el);
     ATTRS.forEach(function (a) {
-      root.querySelectorAll('[' + a + ']').forEach(function (el) {
-        if (el.closest('[data-i18n-skip]')) return;
-        var v = el.getAttribute(a), tr = v && lookup(v.trim());
-        if (tr !== null && tr !== undefined && tr !== false) el.setAttribute(a, tr);
-      });
+      if (!el.hasAttribute(a)) return;
+      var v = el.getAttribute(a), r = rec && rec[a], src = (r && r.out === v) ? r.src : v;
+      var tr = src && lookup(src.trim());
+      if (typeof tr !== 'string') return;
+      if (tr !== v) el.setAttribute(a, tr);
+      if (!rec) { rec = {}; srcA.set(el, rec); }
+      rec[a] = { src: src, out: tr };
+      touched = true;
     });
     // value של כפתורים ושדות submit (לא של קלט טקסט רגיל)
-    root.querySelectorAll('input[type=button],input[type=submit]').forEach(function (el) {
-      var tr = el.value && lookup(el.value.trim());
-      if (tr !== null && tr !== undefined && tr !== false) el.value = tr;
-    });
+    if (el.tagName === 'INPUT' && (el.type === 'button' || el.type === 'submit') && el.value) {
+      var tv = lookup(el.value.trim());
+      if (typeof tv === 'string') el.value = tv;
+    }
+  }
+  function translateAttrs(root) {
+    if (!dict || !root || root.nodeType !== 1 || skipNode(root)) return;
+    attrOne(root);
+    root.querySelectorAll('[placeholder],[title],[aria-label],[alt],input[type=button],input[type=submit]').forEach(attrOne);
   }
 
   /* ── מצב מפורש: data-i18n ── */
-  function applyMarked(root) {
-    if (!dict) return;
-    root.querySelectorAll('[data-i18n]').forEach(function (el) {
+  var MARKED = [['placeholder', 'data-i18n-placeholder'], ['title', 'data-i18n-title'],
+                ['aria-label', 'data-i18n-aria-label'], ['value', 'data-i18n-value']];
+  function markedOne(el) {
+    if (el.hasAttribute('data-i18n')) {
       if (!el.dataset.i18nSrc) el.dataset.i18nSrc = el.textContent;
       el.textContent = t(el.dataset.i18nSrc);
+    }
+    MARKED.forEach(function (pair) {
+      if (el.hasAttribute(pair[1])) el.setAttribute(pair[0], t(el.getAttribute(pair[1])));
     });
-    [['placeholder', 'data-i18n-placeholder'],
-     ['title',       'data-i18n-title'],
-     ['aria-label',  'data-i18n-aria-label'],
-     ['value',       'data-i18n-value']].forEach(function (pair) {
-      root.querySelectorAll('[' + pair[1] + ']').forEach(function (el) {
-        el.setAttribute(pair[0], t(el.getAttribute(pair[1])));
-      });
+  }
+  var MARKED_SEL = '[data-i18n],[data-i18n-placeholder],[data-i18n-title],[data-i18n-aria-label],[data-i18n-value]';
+  function applyMarked(root) {
+    if (!dict || !root || root.nodeType !== 1) return;
+    markedOne(root);
+    root.querySelectorAll(MARKED_SEL).forEach(markedOne);
+  }
+
+  /* החזרת כל המקורות לעברית (לפני החלפת שפה): טקסט, אטריביוטים ו-data-i18n */
+  function restoreAll() {
+    if (!touched || !document.body) return;
+    walkTexts(document.body, function (n) {
+      var rec = srcT.get(n);
+      if (rec && rec.out === n.nodeValue) n.nodeValue = rec.src;
+      srcT.delete(n);
     });
+    document.body.querySelectorAll('[placeholder],[title],[aria-label],[alt]').forEach(function (el) {
+      var rec = srcA.get(el);
+      if (!rec) return;
+      ATTRS.forEach(function (a) { var r = rec[a]; if (r && el.getAttribute(a) === r.out) el.setAttribute(a, r.src); });
+      srcA.delete(el);
+    });
+    document.body.querySelectorAll('[data-i18n]').forEach(function (el) { if (el.dataset.i18nSrc != null) el.textContent = el.dataset.i18nSrc; });
+    document.body.querySelectorAll(MARKED_SEL).forEach(function (el) {
+      MARKED.forEach(function (pair) { if (el.hasAttribute(pair[1])) el.setAttribute(pair[0], el.getAttribute(pair[1])); });
+    });
+    touched = false;
   }
 
   function apply(root) {
     if (!dict) return;
     root = root || document.body || document;
+    if (root === document) root = document.documentElement;
     applyMarked(root);
     if (auto) { translateTextNodes(root); translateAttrs(root); }
   }
 
-  /* עוקב אחרי תוכן שנוצר דינמית */
+  /* איחוד שורשים מלוכלכים: מסיר כפילויות ושורשים שאב שלהם כבר ברשימה (ללא איבוד עדכונים) */
+  function mergeRoots(list) {
+    var set = new Set(list), out = [];
+    set.forEach(function (n) {
+      for (var p = n.parentNode; p; p = p.parentNode) if (set.has(p)) return;
+      out.push(n);
+    });
+    return out;
+  }
+
+  /* עוקב אחרי תוכן שנוצר דינמית. שינויים מצטברים ב-dirty עד הפריים הבא (שתי קבוצות באותו פריים לא הולכות לאיבוד) */
   function startObserver() {
     if (observer || !dict || !auto || !global.MutationObserver) return;
-    var pending = false;
-    observer = new MutationObserver(function (muts) {
-      if (pending) return;
-      pending = true;
-      // איגוד עדכונים לפריים אחד — כדי לא לרוץ על כל שינוי קטן
-      requestAnimationFrame(function () {
-        pending = false;
-        observer.disconnect();
-        muts.forEach(function (m) {
-          m.addedNodes && m.addedNodes.forEach(function (n) {
-            if (n.nodeType === 1) { applyMarked(n); translateTextNodes(n); translateAttrs(n); }
-            else if (n.nodeType === 3 && n.parentElement) translateTextNodes(n.parentElement);
-          });
-          // אטריביוט שנקבע בזמן ריצה (placeholder, title) — היה
-          // נשאר בעברית, כי המעקב הקודם ניטר רק צמתים שנוספו
-          if (m.type === 'attributes' && m.target) translateAttrs(m.target.parentElement || m.target);
-        });
-        connect();
-      });
-    });
-    connect();
+    var dirty = [], dirtyA = [], sched = false, myGen = gen;
     function connect() {
       observer.observe(document.body, {
         childList: true, subtree: true, characterData: true,
         attributes: true, attributeFilter: ATTRS
       });
     }
+    function flush() {
+      sched = false;
+      if (myGen !== gen || !observer) { dirty = []; dirtyA = []; return; }     // החלפת שפה: callback ישן מבוטל
+      var roots = mergeRoots(dirty), attrs = dirtyA;
+      dirty = []; dirtyA = [];
+      observer.disconnect();
+      try {
+        roots.forEach(function (n) {
+          if (!n.isConnected) return;
+          if (n.nodeType === 1) { applyMarked(n); translateTextNodes(n); translateAttrs(n); }
+          else walkTexts(n, xText);
+        });
+        attrs.forEach(function (el) { if (el.isConnected) attrOne(el); });
+      } finally { connect(); }
+    }
+    observer = new MutationObserver(function (muts) {
+      muts.forEach(function (m) {
+        if (m.type === 'childList') {
+          m.addedNodes.forEach(function (n) { if (n.nodeType === 1 || n.nodeType === 3) dirty.push(n); });
+        } else if (m.type === 'characterData') dirty.push(m.target);                 // צומת הטקסט שהשתנה
+        else if (m.type === 'attributes' && m.target) dirtyA.push(m.target);         // האלמנט שהשתנה בעצמו (title/placeholder...)
+      });
+      if (!sched && (dirty.length || dirtyA.length)) { sched = true; requestAnimationFrame(flush); }
+    });
+    connect();
   }
 
   function setLanguage(language, textDirection) {
+    gen++;                                      // מבטל callbackים ישנים של ה-observer
+    if (observer) { observer.disconnect(); observer = null; }
+    restoreAll();                               // שחזור מקורות בעברית לפני החלפת שפה (גם חזרה לעברית)
     lang = language || 'he';
     var table = global.TRANSLATIONS || {};
     dict = (lang !== 'he' && table[lang]) ? table[lang] : null;
@@ -195,7 +263,6 @@
         if (!data || data.key !== 'key-settings-language') return;
         global.Otzaria.call('app.getLocale').then(function (res) {
           if (res && res.success && res.data) {
-            if (observer) { observer.disconnect(); observer = null; }
             setLanguage(res.data.language, res.data.textDirection);
           }
         });
@@ -247,6 +314,7 @@
     setLanguage: setLanguage,
     apply: apply,
     t: t,
+    _mergeRoots: mergeRoots,
     get lang() { return lang; },
     get dir()  { return dir; },
     get isTranslated() { return !!dict; }
