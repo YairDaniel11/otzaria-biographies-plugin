@@ -365,17 +365,25 @@ clearBtn.addEventListener('click', e => {
     if (saved > 0) applyWidth(saved);
   } catch (e) {}
 
-  let dragging = false;
+  let dragging = false, pendX = null, dragRaf = 0;
+  /* קריאת גיאומטריה וכתיבת רוחב פעם אחת לפריים (לא בכל אירוע תנועה) */
+  function flushDrag() {
+    dragRaf = 0;
+    if (pendX == null) return;
+    // העמודה בצד ימין (RTL): רוחבה = מקצה ימין של האזור עד מיקום הסמן
+    applyWidth(main.getBoundingClientRect().right - pendX);
+    pendX = null;
+  }
   function onMove(e) {
     if (!dragging) return;
-    const x = (e.touches ? e.touches[0].clientX : e.clientX);
-    // העמודה בצד ימין (RTL): רוחבה = מקצה ימין של האזור עד מיקום הסמן
-    applyWidth(main.getBoundingClientRect().right - x);
+    pendX = (e.touches ? e.touches[0].clientX : e.clientX);
+    if (!dragRaf) dragRaf = requestAnimationFrame(flushDrag);
     if (e.cancelable) e.preventDefault();
   }
   function onUp() {
     if (!dragging) return;
     dragging = false;
+    cancelAnimationFrame(dragRaf); flushDrag();
     divider.classList.remove('dragging');
     document.body.style.userSelect = '';
     try { localStorage.setItem(KEY, parseInt(paneList.style.width, 10) || ''); } catch (e) {}
@@ -678,6 +686,7 @@ async function detectInstalledFonts() {
     const masaot = (name === 'masaot');
     const rb = (name === 'rb');
     currentTab = TAB_NAMES[name] ? name : 'bio';
+    window.dispatchEvent(new CustomEvent('bio:tab', { detail: { tab: currentTab } }));      // אות יציאה/כניסה ללשונית (להשעיית עבודה ברקע)
     applyUserFontPrefs();
     if (window.syncFontPanel) window.syncFontPanel();
     document.body.classList.toggle('mode-seder', seder);
@@ -706,6 +715,7 @@ async function detectInstalledFonts() {
     sederInited = true;
 
     const DATA = window.SEDER || [];
+    const DATA_IDX = new Map(DATA.map((e, i) => [e, i]));      // אינדקס יציב לפני סינון (במקום indexOf לכל רשומה)
     const app = document.getElementById('sederApp');
     const nav = document.getElementById('sederNav');
     const qInput = document.getElementById('sederQ');
@@ -767,7 +777,7 @@ async function detectInstalledFonts() {
             '<div class="period" data-sec="' + escA(e.sec) + '">' + esc(fmtSec(e.sec)) + '</div><div class="tl">';
           open = true;
         }
-        const y = yr(e), di = DATA.indexOf(e), pn = parshaFor(e.y1);
+        const y = yr(e), di = DATA_IDX.get(e), pn = parshaFor(e.y1);
         html += '<div class="item"><div class="dot">' + ic(e) + '</div>' +
           '<div class="body"><div class="line"><span class="nm">' + esc(e.name) + '</span>' +
           (y ? '<button class="yr" dir="ltr" data-idx="' + di + '" data-tip="הצג בני התקופה">' + y + '</button>' : '') +
@@ -798,7 +808,7 @@ async function detectInstalledFonts() {
       app.querySelectorAll('.sanchor').forEach(a => { if (a.getBoundingClientRect().top <= line) act = a.dataset.sa; });
       if (act) setActive(act);
     }
-    sederView.addEventListener('scroll', () => { requestAnimationFrame(updateActive); }, { passive: true });
+    { let _raf = 0; sederView.addEventListener('scroll', () => { if (_raf) return; _raf = requestAnimationFrame(() => { _raf = 0; updateActive(); }); }, { passive: true }); }   // callback אחד לפריים
 
     /* ----- חלונית "בני התקופה" (שמאל) ----- */
     document.getElementById('sederSIcon').innerHTML = icon('search', 18);
@@ -919,7 +929,7 @@ async function detectInstalledFonts() {
       app.querySelectorAll('.sanchor').forEach(a => { if (a.getBoundingClientRect().top <= line) act = a.dataset.sa; });
       if (act) setActive(act);
     }
-    eventsView.addEventListener('scroll', () => { requestAnimationFrame(updateActive); }, { passive: true });
+    { let _raf = 0; eventsView.addEventListener('scroll', () => { if (_raf) return; _raf = requestAnimationFrame(() => { _raf = 0; updateActive(); }); }, { passive: true }); }   // callback אחד לפריים
 
     /* ----- חיפוש ----- */
     document.getElementById('eventsSIcon').innerHTML = icon('search', 18);
@@ -998,7 +1008,7 @@ async function detectInstalledFonts() {
       app.querySelectorAll('.sanchor').forEach(a => { if (a.getBoundingClientRect().top <= line) act = a.dataset.sa; });
       if (act) setActive(act);
     }
-    masaotView.addEventListener('scroll', () => { requestAnimationFrame(updateActive); }, { passive: true });
+    { let _raf = 0; masaotView.addEventListener('scroll', () => { if (_raf) return; _raf = requestAnimationFrame(() => { _raf = 0; updateActive(); }); }, { passive: true }); }   // callback אחד לפריים
     app.addEventListener('click', ev => { const it = ev.target.closest('.item'); if (it && it.dataset.ref) openInOtzaria(it.dataset.ref); });
 
     document.getElementById('masaotSIcon').innerHTML = icon('search', 18);

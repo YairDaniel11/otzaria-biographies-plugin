@@ -178,6 +178,7 @@
     else document.addEventListener('DOMContentLoaded', function () { apply(); startObserver(); });
   }
 
+  var settingsBound = false;
   function init(payload, opts) {
     if (opts && opts.auto === false) auto = false;
     var app = (payload && payload.app) || {};
@@ -186,8 +187,10 @@
       (app.locale ? String(app.locale).split('-')[0] : 'he');
     setLanguage(language, app.textDirection);
 
-    // עדכון חי בשינוי שפה (דורש events.subscribe:settings.changed)
-    if (global.Otzaria && typeof global.Otzaria.on === 'function') {
+    // עדכון חי בשינוי שפה (דורש events.subscribe:settings.changed). נרשם פעם אחת בלבד:
+    // boot שמגיע אחרי fallback מוצלח (או להפך) קורא ל-init שוב ואסור שיוסיף מאזין כפול.
+    if (!settingsBound && global.Otzaria && typeof global.Otzaria.on === 'function') {
+      settingsBound = true;
       global.Otzaria.on('settings.changed', function (data) {
         if (!data || data.key !== 'key-settings-language') return;
         global.Otzaria.call('app.getLocale').then(function (res) {
@@ -207,10 +210,12 @@
      שהגשר יופיע, ואם ה-boot כבר חלף — נשלפת השפה ישירות. */
   function autoInit(maxWaitMs) {
     var waited = 0, step = 50;
-    var booted = false;
+    var booted = false, attached = false;
 
     function attach() {
+      if (attached) return true;
       if (!global.Otzaria || typeof global.Otzaria.on !== 'function') return false;
+      attached = true;
       global.Otzaria.on('plugin.boot', function (p) { booted = true; init(p); });
 
       // רשת ביטחון: אם ה-boot כבר נורה לפני שהספקנו להירשם,
