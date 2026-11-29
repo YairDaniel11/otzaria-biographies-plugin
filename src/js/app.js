@@ -178,10 +178,12 @@ async function openInOtzaria(src) {
   } catch (e) { /* שקט */ }
 }
 
-if (typeof window.Otzaria !== 'undefined' && window.Otzaria.on) {
-  window.Otzaria.on('plugin.boot', p => { if (p && p.theme) applyOtzariaTheme(p.theme); });
-  window.Otzaria.on('theme.changed', t => applyOtzariaTheme(t));
-}
+/* רישום יחיד לגשר (גם כשה-SDK מגיע מאוחר): boot, theme.changed ושליפת ערכת הנושא הנוכחית */
+whenBridge(O => {
+  O.on('plugin.boot', p => { if (p && p.theme) applyOtzariaTheme(p.theme); });
+  O.on('theme.changed', t => applyOtzariaTheme(t));
+  if (O.call) O.call('app.getTheme').then(r => { if (r && r.success) applyOtzariaTheme(r.data); }).catch(() => {});
+});
 
 /* ===========================================================================
  *  ממשק המשתמש
@@ -699,10 +701,33 @@ async function detectInstalledFonts() {
     if (masaotView) masaotView.hidden = !masaot;
     if (rbView) rbView.hidden = !rb;
     tabs.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
-    if (seder) initSeder();
-    if (events) initEvents();
-    if (masaot) initMasaot();
-    if (rb && window.initRabbis) window.initRabbis();
+    if (seder) ensureTab('seder', sederView, initSeder);
+    if (events) ensureTab('events', eventsView, initEvents);
+    if (masaot) ensureTab('masaot', masaotView, initMasaot);
+    if (rb) ensureTab('rb', rbView, () => { if (window.initRabbis) window.initRabbis(); });
+  }
+  /* נתוני וקוד הלשוניות נטענים בפעם הראשונה שהלשונית נפתחת (promise אחד למשאב; כישלון ניתן לניסיון חוזר) */
+  const LAZY_TABS = {
+    seder: ['seder-hadorot/seder-list.js'],
+    events: ['data/events-data.js'],
+    masaot: ['data/masaot-data.js'],
+    rb: ['js/rb-timeline.js', 'js/rabbis.js']
+  };
+  function ensureTab(name, view, init) {
+    if (!view) return;
+    const old = view.querySelector(':scope > .lazy-msg');
+    if (old) old.remove();
+    const msg = document.createElement('div');
+    msg.className = 'empty lazy-msg';
+    msg.textContent = 'טוען…';
+    view.prepend(msg);
+    loadScriptsInOrder(LAZY_TABS[name]).then(() => {
+      msg.remove();
+      if (currentTab === name) init();           // אם עברו ללשונית אחרת בינתיים — יאותחל בפתיחה הבאה
+    }).catch(() => {
+      msg.innerHTML = '<div>שגיאה בטעינת הנתונים.</div><button type="button" class="navbtn lazy-retry">נסה שוב</button>';
+      msg.querySelector('.lazy-retry').addEventListener('click', () => ensureTab(name, view, init));
+    });
   }
   tabs.addEventListener('click', e => {
     const t = e.target.closest('.tab');
@@ -1222,7 +1247,3 @@ async function detectInstalledFonts() {
 /* החלת העדפות גופן שמורות בטעינה */
 applyUserFontPrefs();
 
-/* אם ה-SDK כבר זמין בטעינה — החל ערכת נושא נוכחית */
-if (typeof window.Otzaria !== 'undefined' && window.Otzaria.call) {
-  window.Otzaria.call('app.getTheme').then(r => { if (r && r.success) applyOtzariaTheme(r.data); }).catch(() => {});
-}

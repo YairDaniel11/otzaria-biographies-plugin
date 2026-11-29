@@ -400,3 +400,38 @@ function wireBodyLinks(container, onGoto) {
     if (s) { ev.preventDefault(); openInOtzaria(decodeURIComponent(s.dataset.src)); }
   });
 }
+
+/* ===========================================================================
+ *  טעינה לפי צורך של סקריפטים (promise אחד לכל משאב, סדר תלויות, ניסיון חוזר בכישלון)
+ *  והמתנה אחידה וחד-פעמית לגשר אוצריא
+ * ========================================================================= */
+const _lazyP = {};
+function loadScriptOnce(src) {
+  if (_lazyP[src]) return _lazyP[src];
+  return (_lazyP[src] = new Promise((ok, bad) => {
+    const s = document.createElement('script');
+    s.src = src;
+    s.onload = () => ok();
+    s.onerror = () => { s.remove(); delete _lazyP[src]; bad(new Error('load ' + src)); };   // כישלון אינו נשמר: ניתן לנסות שוב
+    document.head.appendChild(s);
+  }));
+}
+function loadScriptsInOrder(list) {
+  return list.reduce((p, src) => p.then(() => loadScriptOnce(src)), Promise.resolve());
+}
+
+/* cb(Otzaria) נקרא פעם אחת בלבד, כשהגשר זמין (מיד אם כבר קיים; אחרת המתנה מוגבלת ל-8 שניות) */
+function whenBridge(cb) {
+  let done = false;
+  function tryNow() {
+    if (done) return true;
+    const O = window.Otzaria;
+    if (!O || typeof O.on !== 'function') return false;
+    done = true;
+    cb(O);
+    return true;
+  }
+  if (tryNow()) return;
+  let waited = 0;
+  const t = setInterval(() => { waited += 50; if (tryNow() || waited >= 8000) clearInterval(t); }, 50);
+}
