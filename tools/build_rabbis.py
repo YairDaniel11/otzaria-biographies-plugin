@@ -25,6 +25,7 @@ from hebdates import (MONTHS, is_leap, parse_hebrew_date, hy_to_g, name_tokens, 
                       clean_quotes, gem)
 from hebdates import _spell_norm, _SKIP_TOKENS
 from rtflib import rtf_paragraphs
+from biography_exclusions import is_excluded
 
 # הצגת "מקורות" (ספרי העיון שמהם נלקח המידע) כבויה בינתיים — להפעלה: True ובנייה מחדש
 INCLUDE_SOURCES = True
@@ -2219,6 +2220,10 @@ def main():
     recs.sort(key=lambda r: (sort_key(r["n"]), clean_quotes(r["n"])))
     for i, r in enumerate(recs):
         r["i"] = i
+    # רק לאחר האיחוד והמספור, כדי לא להזיז מזהים המשמשים את טלאי התאריכים.
+    before = len(recs)
+    recs = [r for r in recs if not is_excluded(r)]
+    P("excluded by editorial review:", before - len(recs))
     P("total records:", len(recs))
     cnt = collections.Counter()
     for r in recs:
