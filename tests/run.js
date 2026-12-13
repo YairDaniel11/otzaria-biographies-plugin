@@ -122,6 +122,35 @@ const api = win.__RB_TEST__.api;
     assert(files.length >= 22);
     assert(files.every(f => f.includes('-' + win.RB_VER + '-')));
   });
+  test('כל כרטיס מופיע פעם אחת באינדקס ובקובץ האות הנכון, ללא רשומות שהוסרו', () => {
+    const rules = new Map();
+    for (const rule of require('../tools/excluded-biographies.json')) {
+      assert(rule.n && rule.n.trim());
+      if (!rules.has(rule.n)) rules.set(rule.n, []);
+      rules.get(rule.n).push(rule);
+    }
+    const pending = new Map(win.RB_INDEX.map(row => [row[0], row]));
+    assert.strictEqual(pending.size, win.RB_INDEX.length, 'מזהה כפול באינדקס');
+    const names = new Set(win.RB_INDEX.map(row => row[1]));
+    assert.strictEqual(win.RB_INDEX.filter(row => row[1] === 'רוסו, ברוכיה משלוניקי').length, 2,
+      'יש לשמור על שני בעלי השם הזהה לכרטיס שהוסר');
+    for (const name of ['גייגר, אברהם מפפד"מ', 'גייגר, אברהם מפפד"מ - ב', 'מנדלסון, משה מהמבורג']) {
+      assert(names.has(name), 'נמחק בעל שם דומה: ' + name);
+    }
+    for (let n = 0; n < win.RB_LETTERS.length; n++) {
+      const data = {};
+      vm.runInNewContext(src('data/rabbis/rb-' + win.RB_VER + '-' + n + '.js'), { window: data });
+      for (const rec of data.RB_SHARDS[n]) {
+        const row = pending.get(rec.i);
+        assert(row && row[10] === n, 'כרטיס כפול, חסר באינדקס או באות שגויה: ' + rec.i);
+        pending.delete(rec.i);
+        for (const rule of rules.get(rec.n) || []) {
+          assert(!Object.keys(rule).every(k => rec[k] === rule[k]), 'כרטיס שהוסר חזר: ' + rec.n);
+        }
+      }
+    }
+    assert.strictEqual(pending.size, 0, 'נותרו הפניות לכרטיסים חסרים');
+  });
 
   const x = require('child_process').spawnSync(process.execPath, [path.join(__dirname, 'extra.test.js')], { stdio: 'inherit' });
   if (x.status) fails++;

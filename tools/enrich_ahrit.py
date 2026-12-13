@@ -14,6 +14,7 @@ import argparse, collections, io, json, os, re, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hebdates as H
+from biography_exclusions import is_excluded
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INDEX = os.path.join(ROOT, "src", "data", "rabbis", "rb-index.js")
@@ -311,7 +312,7 @@ def add_new_records(head, idx, n):
     nxt = max(r[0] for r in idx) + 1
     by_shard = collections.defaultdict(list)
     for p in new:
-        if p["n"] in have:
+        if p["n"] in have or is_excluded(dict(p, b=p.get("note"))):
             continue
         L = H.sort_key(p["n"])
         if L not in letters:
